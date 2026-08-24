@@ -4,3 +4,4 @@ desc: "AI 驱动的智能主动闲聊插件：超时决策 + 定时分析 + 触�
 version: v0.2.6
 author: sch-chun
 repo: https://github.com/sch-chun/astrbot_plugin_lite_initiative
+astrbot_version: ">=4.0.0"
