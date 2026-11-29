@@ -5,18 +5,23 @@ from __future__ import annotations
 
 import asyncio
 import time
-from datetime import datetime
 from typing import Any, Optional, AsyncGenerator
 
 from astrbot.api import logger
 from astrbot.api.event import filter, AstrMessageEvent
-from astrbot.api.star import Context, Star, register
+from astrbot.api.star import Context, Star
 from astrbot.api.provider import LLMResponse
 
-from .src.time_utils import _get_now_tz, _format_time_delta
+from .src.time_utils import (
+    _get_datetime_from_timestamp,
+    _get_now_tz,
+    _is_in_sleep_hours,
+    _format_time_delta,
+)
 from .src.data_types import Trigger, SessionState
 from .src.config import ConfigReader
 from .src.storage import Storage
+from .src.compat import HAS_NATIVE_CONVERSATION_PERSISTENCE
 from .src.decision import run_ai_decision, run_trigger, save_proactive_history
 
 
@@ -84,9 +89,19 @@ class LiteInitiativePlugin(Star):
                 await self._scheduler_task
             except asyncio.CancelledError:
                 pass
+        decision_tasks = []
         for s in self._sessions.values():
             if s.timeout_task:
                 s.timeout_task.cancel()
+                s.timeout_task = None
+            if s.decision_task:
+                if not s.decision_task.done():
+                    s.decision_task.cancel()
+                    decision_tasks.append(s.decision_task)
+                s.decision_task = None
+                s.decision_in_progress = False
+        if decision_tasks:
+            await asyncio.gather(*decision_tasks, return_exceptions=True)
         self._storage.save_triggers(self._triggers)
         self._storage.save_states(self._sessions, self._last_user_msg)
         logger.info("[LiteInitiative] 插件已停用")
@@ -168,10 +183,16 @@ class LiteInitiativePlugin(Star):
                 s.timeout_task = None
                 logger.debug(f"[LiteInitiative] 用户发消息，取消超时: {umo}")
 
-            # 如果正在决策中，标记取消
-            if s.decision_in_progress:
+            # 用户发消息时只中断本会话的决策任务，不影响调度器或其他 Agent
+            decision_task = s.decision_task
+            if decision_task is not None:
+                if not decision_task.done() and decision_task is not asyncio.current_task():
+                    decision_task.cancel()
+                    logger.debug(f"[LiteInitiative] 用户发消息，中断决策: {umo}")
+                s.decision_task = None
                 s.decision_in_progress = False
-                logger.debug(f"[LiteInitiative] 用户发消息，中断决策: {umo}")
+            elif s.decision_in_progress:
+                s.decision_in_progress = False
 
             # 只清空本会话中即将触发（在超时时间内）的触发器
             timeout_sec = self._config.get_decision_timeout()
@@ -190,41 +211,49 @@ class LiteInitiativePlugin(Star):
 
     # ——————————————————————— 决策方法 ———————————————————————
 
-    async def _perform_decision(self, umo: str, is_daily: bool = False) -> None:
-        """执行决策核心逻辑（供调度和debug复用）"""
+    async def _start_decision(
+        self, umo: str, is_daily: bool = False
+    ) -> asyncio.Task[None] | None:
+        """启动独立决策任务，避免中断决策时影响调度器。"""
         if not self._is_user_whitelisted(umo):
-            return
+            return None
 
         async with self._lock:
             s = self._get_or_create_session(umo)
-            
-            # 防重入
-            if s.decision_in_progress:
-                return
+            if s.decision_task is not None and not s.decision_task.done():
+                return s.decision_task
             s.decision_in_progress = True
+            s.decision_task = asyncio.create_task(
+                self._perform_decision(umo, is_daily=is_daily)
+            )
+            return s.decision_task
 
-        now_ts = time.time()
-
-        # 计算沉默时间
-        last_active = max(s.last_user_msg_unix or 0, s.last_ai_reply_unix or 0)
-        silence_sec = now_ts - last_active
-
-        # 对于每日分析，额外检查用户活跃阈值（仅当 is_daily=True 时）
-        if is_daily:
-            inactive_h = self._config.get_inactive_threshold_hours()
-            if inactive_h > 0 and silence_sec >= inactive_h * 3600:
-
-                # 用户已长时间不活跃，跳过分析
-                async with self._lock:
-                    s.decision_in_progress = False
+    async def _perform_decision(self, umo: str, is_daily: bool = False) -> None:
+        """在独立任务中执行决策核心逻辑。"""
+        current_task = asyncio.current_task()
+        async with self._lock:
+            s = self._get_or_create_session(umo)
+            if s.decision_task is not current_task:
                 return
-
-        logger.info(f"[LiteInitiative] 执行决策({umo}), 沉默 {_format_time_delta(silence_sec)}, 类型={'每日' if is_daily else '超时'}")
-
-        trigger_list = self._list_for_session(umo)
-        prompt = self._config.get_daily_analysis_prompt() if is_daily else self._config.get_decision_prompt()
 
         try:
+            now_ts = time.time()
+
+            # 计算沉默时间
+            last_active = max(s.last_user_msg_unix or 0, s.last_ai_reply_unix or 0)
+            silence_sec = now_ts - last_active
+
+            # 对于每日分析，额外检查用户活跃阈值（仅当 is_daily=True 时）
+            if is_daily:
+                inactive_h = self._config.get_inactive_threshold_hours()
+                if inactive_h > 0 and silence_sec >= inactive_h * 3600:
+                    return
+
+            logger.info(f"[LiteInitiative] 执行决策({umo}), 沉默 {_format_time_delta(silence_sec)}, 类型={'每日' if is_daily else '超时'}")
+
+            trigger_list = self._list_for_session(umo)
+            prompt = self._config.get_daily_analysis_prompt() if is_daily else self._config.get_decision_prompt()
+
             await run_ai_decision(
                 context=self.context,
                 config_reader=self._config,
@@ -232,12 +261,16 @@ class LiteInitiativePlugin(Star):
                 trigger_list=trigger_list,
                 decision_prompt=prompt
             )
+        except asyncio.CancelledError:
+            logger.info(f"[LiteInitiative] 决策已中断({umo})")
+            raise
         except Exception as e:
             logger.error(f"[LiteInitiative] 决策失败({umo}): {e}", exc_info=True)
         finally:
             async with self._lock:
-                if umo in self._sessions:
-                    self._sessions[umo].decision_in_progress = False
+                if s.decision_task is current_task:
+                    s.decision_task = None
+                    s.decision_in_progress = False
 
     # ─────────────────────── 超时决策 ───────────────────────
 
@@ -271,7 +304,7 @@ class LiteInitiativePlugin(Star):
                 return
             
         # 调用核心方法（is_daily=False）
-        await self._perform_decision(umo, is_daily=False)
+        await self._start_decision(umo, is_daily=False)
 
     # ─────────────────────── 每日分析 ───────────────────────
 
@@ -299,7 +332,9 @@ class LiteInitiativePlugin(Star):
 
         logger.info(f"[LiteInitiative] 每日分析: {len(targets)} 个会话")
         for umo in targets:
-            await self._perform_decision(umo, is_daily=True)
+            task = await self._start_decision(umo, is_daily=True)
+            if task is not None:
+                await asyncio.gather(task, return_exceptions=True)
 
     def _list_for_session(self, session: str = "") -> list:
         tlist = []
@@ -351,6 +386,17 @@ class LiteInitiativePlugin(Star):
         self._firing_ids.add(trigger.trigger_id)
         try:
             umo = trigger.session or ""
+            tz = self._config.get_tz()
+            sleep_hours = self._config.get_sleep_hours()
+            scheduled_dt = _get_datetime_from_timestamp(trigger.fire_at_unix, tz)
+            now = _get_now_tz(tz)
+            if _is_in_sleep_hours(now, sleep_hours) or _is_in_sleep_hours(
+                scheduled_dt, sleep_hours
+            ):
+                logger.info(
+                    f"[LiteInitiative] 触发器处于睡眠时段，取消执行: {trigger.trigger_id}"
+                )
+                return
             if not self._is_user_whitelisted(umo):
 
                 # 非白名单用户，直接删除触发器并返回
@@ -361,7 +407,8 @@ class LiteInitiativePlugin(Star):
                 return
             response_text, sent = await run_trigger(self.context, self._config, trigger)
             if sent and response_text:
-                await save_proactive_history(self.context, umo, response_text)
+                if not HAS_NATIVE_CONVERSATION_PERSISTENCE:
+                    await save_proactive_history(self.context, umo, response_text)
                 logger.info(f"[LiteInitiative] 触发器回复已发送: {trigger.trigger_id}")
         except Exception as e:
             logger.error(f"[LiteInitiative] 触发器执行失败({trigger.trigger_id}): {e}", exc_info=True)
@@ -399,14 +446,10 @@ class LiteInitiativePlugin(Star):
         tz = self._config.get_tz()
         lines = [f"当前共有 {len(tlist)} 个触发器："]
         for i, t in enumerate(tlist, 1):
-            fire_dt = datetime.fromtimestamp(t["fire_at_unix"])
-            try:
-                import zoneinfo
-                fire_str = fire_dt.astimezone(zoneinfo.ZoneInfo(tz)).strftime("%Y-%m-%d %H:%M:%S") if tz else fire_dt.strftime("%Y-%m-%d %H:%M:%S")
-            except Exception:
-                fire_str = fire_dt.strftime("%Y-%m-%d %H:%M:%S")
+            fire_dt = _get_datetime_from_timestamp(t["fire_at_unix"], tz)
+            fire_str = fire_dt.strftime("%Y-%m-%d %H:%M:%S")
             extra_preview = (t.get("extra_prompt") or "无")[:40]
-            lines.append(f"{i}. [{t['trigger_id']}] 触发={fire_str} | direct_send={t.get('direct_send', False)} | {extra_preview}……")
+            lines.append(f"{i}. [{t['trigger_id']}] 触发={fire_str} | {extra_preview}……")
         yield event.plain_result("\n".join(lines))
 
     @filter.command("li_clear")
@@ -430,7 +473,7 @@ class LiteInitiativePlugin(Star):
             f"LiteInitiative 状态：\n"
             f"总触发器：{len(self._triggers)}\n"
             f"本会话触发器：{len(self._list_for_session(umo))}\n"
-            f"最后用户消息：{datetime.fromtimestamp(last_user).strftime('%Y-%m-%d %H:%M:%S') if last_user else '无'}\n"
+            f"最后用户消息：{_get_datetime_from_timestamp(last_user, self._config.get_tz()).strftime('%Y-%m-%d %H:%M:%S') if last_user else '无'}\n"
             f"睡眠时段：{self._config.get_sleep_hours()}\n"
             f"时区：{self._config.get_tz()}\n"
             f"最大触发器：{self._config.get_max_triggers()}\n"
@@ -463,7 +506,7 @@ class LiteInitiativePlugin(Star):
             return
         
         # 直接调用核心方法（不等待）
-        await self._perform_decision(umo, is_daily=False)
+        await self._start_decision(umo, is_daily=False)
         yield event.plain_result("✅ 已手动触发超时决策，请查看日志。")
 
     @filter.command("li_debug_daily")
@@ -475,6 +518,6 @@ class LiteInitiativePlugin(Star):
             return
         
         # 直接调用核心方法（强制每日分析）
-        await self._perform_decision(umo, is_daily=True)
+        await self._start_decision(umo, is_daily=True)
         yield event.plain_result("✅ 已手动触发每日分析，请查看日志。")
         

@@ -16,8 +16,6 @@ def test_config_reader_defaults() -> None:
     assert cfg.get_whitelist() == []
     assert cfg.get_decision_provider() is None
     assert cfg.get_min_trigger_delay() == 0
-    assert cfg.get_suggest_direct_send() is True
-    assert cfg.get_suggest_direct_send_prompt() == ""
 
 
 def test_config_reader_custom_values(sample_config_dict: dict) -> None:
@@ -35,8 +33,6 @@ def test_config_reader_custom_values(sample_config_dict: dict) -> None:
     assert cfg.get_whitelist() == []
     assert cfg.get_decision_provider() is None
     assert cfg.get_min_trigger_delay() == 0
-    assert cfg.get_suggest_direct_send() is True
-    assert cfg.get_suggest_direct_send_prompt() == ""
 
 
 def test_whitelist_handling() -> None:

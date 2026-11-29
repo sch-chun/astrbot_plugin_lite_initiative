@@ -1,4 +1,5 @@
 import pytest
+from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import time
@@ -17,6 +18,7 @@ from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.astr_agent_context import AstrAgentContext
 
 from typing import Generator
+from zoneinfo import ZoneInfo
 
 
 def make_mock_context(event: MagicMock) -> MagicMock:
@@ -88,15 +90,17 @@ async def test_create_trigger_tool(mock_plugin: MagicMock, mock_event: MagicMock
 
     # 成功创建
     with patch('astrbot_plugin_lite_initiative.src.tools._get_now_tz') as mock_now:
-        from datetime import datetime
-        mock_now.return_value = datetime(2026, 1, 1, 12, 0, 0)
-        result = await tool.call(ctx, fire_at_str="13:30:00", extra_prompt="hello", direct_send=True)
+        mock_now.return_value = datetime(
+            2026, 1, 1, 12, 0, 0, tzinfo=ZoneInfo("Asia/Shanghai")
+        )
+        result = await tool.call(ctx, fire_at_str="13:30:00", extra_prompt="hello")
         assert "✅ 触发器已创建" in result
         assert len(mock_plugin._triggers) == 1
         t = list(mock_plugin._triggers.values())[0]
         assert t.extra_prompt == "hello"
-        assert t.direct_send is True
         assert t.session == mock_event.unified_msg_origin
+        assert "direct_send" not in tool.parameters["properties"]
+        assert "direct_send" not in t.to_dict()
 
     # 超过上限
     mock_plugin._config.cfg["max_triggers"] = 1
@@ -110,16 +114,51 @@ async def test_create_trigger_tool(mock_plugin: MagicMock, mock_event: MagicMock
     # 睡眠时段拒绝
     mock_plugin._config.cfg["max_triggers"] = 5
     with patch('astrbot_plugin_lite_initiative.src.tools._get_now_tz') as mock_now:
-        mock_now.return_value = datetime(2026, 1, 1, 1, 0, 0)
+        mock_now.return_value = datetime(
+            2026, 1, 1, 1, 0, 0, tzinfo=ZoneInfo("Asia/Shanghai")
+        )
         result = await tool.call(ctx, fire_at_str="02:00:00")
         assert "睡眠时段内" in result
 
     # 最小延迟拒绝
     mock_plugin._config.cfg["min_trigger_delay"] = 60
     with patch('astrbot_plugin_lite_initiative.src.tools._get_now_tz') as mock_now:
-        mock_now.return_value = datetime(2026, 1, 1, 12, 0, 0)
+        mock_now.return_value = datetime(
+            2026, 1, 1, 12, 0, 0, tzinfo=ZoneInfo("Asia/Shanghai")
+        )
         result = await tool.call(ctx, fire_at_str="12:00:10")  # 10秒后
         assert "必须至少延迟" in result
+
+
+@pytest.mark.asyncio
+async def test_create_trigger_allows_sleep_end_boundary(
+    mock_plugin: MagicMock, mock_event: MagicMock
+) -> None:
+    tool = CreateTriggerTool(plugin=mock_plugin)
+    ctx = make_mock_context(mock_event)
+    with patch("astrbot_plugin_lite_initiative.src.tools._get_now_tz") as mock_now:
+        mock_now.return_value = datetime(
+            2026, 1, 1, 6, 59, 59, tzinfo=ZoneInfo("Asia/Shanghai")
+        )
+        result = await tool.call(ctx, fire_at_str="07:00:00")
+
+    assert "✅ 触发器已创建" in result
+
+
+@pytest.mark.asyncio
+async def test_create_trigger_uses_configured_timezone_for_sleep_check(
+    mock_plugin: MagicMock, mock_event: MagicMock
+) -> None:
+    mock_plugin._config.cfg["timezone"] = "UTC"
+    tool = CreateTriggerTool(plugin=mock_plugin)
+    ctx = make_mock_context(mock_event)
+    with patch("astrbot_plugin_lite_initiative.src.tools._get_now_tz") as mock_now:
+        mock_now.return_value = datetime(
+            2026, 1, 1, 17, 0, 0, tzinfo=ZoneInfo("UTC")
+        )
+        result = await tool.call(ctx, fire_at_str="17:30:00")
+
+    assert "✅ 触发器已创建" in result
 
 
 @pytest.mark.asyncio
@@ -149,14 +188,23 @@ async def test_update_trigger_tool(mock_plugin: MagicMock, mock_event: MagicMock
     assert "未找到" in result
 
     # 存在
-    t = Trigger(trigger_id="upd", session=mock_event.unified_msg_origin, fire_at_unix=100.0, extra_prompt="old", direct_send=True)
+    t = Trigger(trigger_id="upd", session=mock_event.unified_msg_origin, fire_at_unix=100.0, extra_prompt="old")
     mock_plugin._triggers["upd"] = t
     new_ts = 200.0
-    result = await tool.call(ctx, trigger_id="upd", fire_at_unix=new_ts, extra_prompt="new", direct_send=False)
+    result = await tool.call(ctx, trigger_id="upd", fire_at_unix=new_ts, extra_prompt="new")
     assert "已更新" in result
     assert t.fire_at_unix == new_ts
     assert t.extra_prompt == "new"
-    assert t.direct_send is False
+    assert "direct_send" not in tool.parameters["properties"]
+    assert "direct_send" not in result
+
+    # 睡眠结束时刻允许更新
+    end_ts = datetime(
+        2026, 1, 2, 7, 0, 0, tzinfo=ZoneInfo("Asia/Shanghai")
+    ).timestamp()
+    result = await tool.call(ctx, trigger_id="upd", fire_at_unix=end_ts)
+    assert "已更新" in result
+    assert t.fire_at_unix == end_ts
 
     # 更新到睡眠时段拒绝
     with patch('astrbot_plugin_lite_initiative.src.tools._is_in_sleep_hours', return_value=True):

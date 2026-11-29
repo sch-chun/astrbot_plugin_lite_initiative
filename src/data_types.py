@@ -17,7 +17,6 @@ class Trigger:
     fire_at_unix: float = 0.0
     session: str = ""
     extra_prompt: str = ""
-    direct_send: bool = False
     created_at: float = field(default_factory=time.time)
     extra: dict[str, Any] = field(default_factory=dict)
 
@@ -28,7 +27,6 @@ class Trigger:
             "fire_at_unix": self.fire_at_unix,
             "session": self.session,
             "extra_prompt": self.extra_prompt,
-            "direct_send": self.direct_send,
             "created_at": self.created_at,
             "extra": self.extra,
         }
@@ -39,10 +37,6 @@ class Trigger:
         for k, v in data.items():
             if hasattr(t, k):
                 setattr(t, k, v)
-                
-        # 兼容旧数据：若没有 direct_send 字段，设置默认 False
-        if not hasattr(t, "direct_send") or t.direct_send is None:
-            t.direct_send = False
 
         # 兼容旧数据：丢弃 source 字段
         return t
@@ -54,6 +48,7 @@ class SessionState:
     last_ai_reply_unix: float = 0.0
     last_user_msg_unix: float = 0.0
     timeout_task: Optional[Any] = None      # asyncio.Task
+    decision_task: Optional[Any] = None      # asyncio.Task
     decision_in_progress: bool = False       # 防重入标志
 
     def to_dict(self) -> dict:

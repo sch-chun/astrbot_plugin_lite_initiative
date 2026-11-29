@@ -4,7 +4,6 @@ LiteInitiative - LLM 工具模块（类方式）
 from __future__ import annotations
 
 import time
-from datetime import datetime
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -22,7 +21,13 @@ def _get_plugin():
     return _plugin
 
 
-from .time_utils import _get_now_tz, _parse_trigger_time, _is_in_sleep_hours, _format_time_delta
+from .time_utils import (
+    _get_datetime_from_timestamp,
+    _get_now_tz,
+    _parse_trigger_time,
+    _is_in_sleep_hours,
+    _format_time_delta,
+)
 from .data_types import Trigger
 
 
@@ -43,24 +48,16 @@ def _format_trigger_list(session: str) -> str:
     tz = _get_plugin()._config.get_tz()
     lines = [f"当前共有 {len(tlist)} 个触发器："]
     for i, t in enumerate(tlist, 1):
-        fire_dt = datetime.fromtimestamp(t["fire_at_unix"])
-        try:
-            import zoneinfo
-            if tz:
-                fire_str = fire_dt.astimezone(zoneinfo.ZoneInfo(tz)).strftime("%Y-%m-%d %H:%M:%S")
-            else:
-                fire_str = fire_dt.strftime("%Y-%m-%d %H:%M:%S")
-        except Exception:
-            fire_str = fire_dt.strftime("%Y-%m-%d %H:%M:%S")
+        fire_dt = _get_datetime_from_timestamp(t["fire_at_unix"], tz)
+        fire_str = fire_dt.strftime("%Y-%m-%d %H:%M:%S")
         remaining = t["fire_at_unix"] - now_ts
         status = "⚠️ 已过期" if remaining <= 0 else f"⏳ {_format_time_delta(remaining)}后触发"
         sid = t.get("session") or "当前"
-        direct_send = t.get("direct_send", True)
         extra_preview = (t.get("extra_prompt") or "无")[:30]
         lines.append(
             f"{i}. [{t['trigger_id']}] 会话={sid} | "
             f"触发时间={fire_str} ({status}) | "
-            f"direct_send={direct_send} | 提示词={extra_preview}"
+            f"提示词={extra_preview}"
         )
     return "\n".join(lines)
 
@@ -99,8 +96,7 @@ class CreateTriggerTool(FunctionTool):
         "properties": {
             "fire_at_str": {"type": "string", "description": "触发时间，支持格式：'HH:MM:SS'(今天，若已过则次日)、'After HH:MM:SS'(相对时间)、'YYYY-MM-DD HH:MM:SS'(绝对时间)"},
             "session": {"type": "string", "description": "会话ID，不填则默认为当前会话"},
-            "extra_prompt": {"type": "string", "description": "触发器触发时 AI 用来生成主动消息的话术指令，请详细描述要说什么、语气风格、是否需要用到 Agent 能力等"},
-            "direct_send": {"type": "boolean", "description": "为 True 时将直接发送 extra_prompt 原文给用户，相当于定时留言，对于简单主动发送单次消息可以减少一次 AI 调用，节约开销。**请务必注意**：此项为 False 时，extra_prompt 是给 AI 看的；为 True 时，是直接给*用户*看的，注意区分话术和语气"}
+            "extra_prompt": {"type": "string", "description": "触发器触发时 AI 用来生成主动消息的话术指令，请详细描述要说什么、语气风格、是否需要用到 Agent 能力等"}
         },
         "required": ["fire_at_str"]
     })
@@ -111,7 +107,6 @@ class CreateTriggerTool(FunctionTool):
             return "❌ 缺少必填参数 fire_at_str"
         session = kwargs.get("session", "")
         extra_prompt = kwargs.get("extra_prompt", "")
-        direct_send = kwargs.get("direct_send", False)
 
         # 获取插件实例和配置
         plugin = self.plugin
@@ -133,7 +128,7 @@ class CreateTriggerTool(FunctionTool):
             return f"❌ 创建失败：无法解析时间字符串 '{fire_at_str}'。"
 
         # 检查睡眠时段
-        fire_dt = datetime.fromtimestamp(fire_at_unix)
+        fire_dt = _get_datetime_from_timestamp(fire_at_unix, tz)
         if _is_in_sleep_hours(fire_dt, config.get_sleep_hours()):
             return f"❌ 创建失败：触发时间在睡眠时段内（{config.get_sleep_hours()}）。"
 
@@ -144,7 +139,7 @@ class CreateTriggerTool(FunctionTool):
             if delay < min_delay:
                 return (
                     f"❌ 创建失败：触发器必须至少延迟 {min_delay} 秒，"
-                    f"当前延迟仅 {delay:.0f} 秒。请使用 `send_message_to_user` 工具直接发送。"
+                    f"当前延迟仅 {delay:.0f} 秒。请延长触发时间。"
                 )
 
         async with lock:
@@ -160,13 +155,11 @@ class CreateTriggerTool(FunctionTool):
                 fire_at_unix=fire_at_unix,
                 session=session,
                 extra_prompt=extra_prompt,
-                direct_send=direct_send,
             )
             triggers[t.trigger_id] = t
             plugin._enforce_max_triggers()
             storage.save_triggers(triggers)
 
-        fire_dt = datetime.fromtimestamp(fire_at_unix)
         return f"✅ 触发器已创建：ID={t.trigger_id}，时间={fire_dt.strftime('%Y-%m-%d %H:%M:%S')}，会话={session}"
 
 @dataclass
@@ -206,8 +199,7 @@ class UpdateTriggerTool(FunctionTool):
         "properties": {
             "trigger_id": {"type": "string", "description": "要更新的触发器 ID"},
             "fire_at_unix": {"type": "number", "description": "新的触发时间戳（Unix 秒），不填则保持不变"},
-            "extra_prompt": {"type": "string", "description": "新的触发话术指令，不填则保持不变"},
-            "direct_send": {"type": "boolean", "description": "为 True 时直接发送原文，为 False 时走 Agent 能力生成，不填则保持不变"}
+            "extra_prompt": {"type": "string", "description": "新的触发话术指令，不填则保持不变"}
         },
         "required": ["trigger_id"]
     })
@@ -218,7 +210,6 @@ class UpdateTriggerTool(FunctionTool):
             return "❌ 缺少必填参数 trigger_id"
         fire_at_unix = kwargs.get("fire_at_unix")
         extra_prompt = kwargs.get("extra_prompt")
-        direct_send = kwargs.get("direct_send")
 
         plugin = self.plugin
         async with plugin._lock:
@@ -226,14 +217,15 @@ class UpdateTriggerTool(FunctionTool):
             if not t:
                 return f"❌ 未找到触发器 {trigger_id}"
             if fire_at_unix is not None:
-                fire_dt = datetime.fromtimestamp(fire_at_unix)
+                fire_dt = _get_datetime_from_timestamp(
+                    fire_at_unix, plugin._config.get_tz()
+                )
                 if _is_in_sleep_hours(fire_dt, plugin._config.get_sleep_hours()):
                     return "❌ 新触发时间在睡眠时段内。"
                 t.fire_at_unix = fire_at_unix
             if extra_prompt is not None:
                 t.extra_prompt = extra_prompt
-            if direct_send is not None:
-                t.direct_send = direct_send
             plugin._storage.save_triggers(plugin._triggers)
-        fire_str = datetime.fromtimestamp(t.fire_at_unix).strftime("%Y-%m-%d %H:%M:%S")
-        return f"✅ 触发器 {trigger_id} 已更新：时间={fire_str}，direct_send={t.direct_send}"
+        fire_dt = _get_datetime_from_timestamp(t.fire_at_unix, plugin._config.get_tz())
+        fire_str = fire_dt.strftime("%Y-%m-%d %H:%M:%S")
+        return f"✅ 触发器 {trigger_id} 已更新：时间={fire_str}"

@@ -62,13 +62,7 @@ class ConfigReader:
 
     def get_min_trigger_delay(self) -> int:
         return int(self.cfg.get("min_trigger_delay", 0))
-    
-    def get_suggest_direct_send(self) -> bool:
-        return bool(self.cfg.get("suggest_direct_send", True))
-    
-    def get_suggest_direct_send_prompt(self) -> str:
-        return self.cfg.get("suggest_direct_send_prompt", "")
-    
+
     def get_decision_trigger_probability(self) -> float:
         """获取超时决策触发概率（%），若未配置则返回 100"""
         val = self.cfg.get("decision_trigger_probability", 100)

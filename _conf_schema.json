@@ -51,20 +51,8 @@
     "min_trigger_delay": {
     "type": "int",
     "description": "最小触发器延迟秒数",
-    "hint": "强制 AI 在短时间主动时使用 send_message_to_user 直接发送，避免因触发器执行而增加一次 LLM 调用（当决策和回复共用昂贵模型时尤其有用）",
+    "hint": "触发器必须至少延迟指定秒数才能创建（0 表示不限制）",
     "default": 0
-  },
-  "suggest_direct_send": {
-    "type": "bool",
-    "description": "是否建议短延迟直接发送",
-    "hint": "在决策提示词中明确建议 AI 在需短时间内（例如 5 分钟内）发送主动消息时使用 send_message_to_user，减少不必要的触发器创建",
-    "default": true
-  },
-  "suggest_direct_send_prompt": {
-    "type": "text",
-    "description": "建议直接发送的提示词",
-    "hint": "仅在 ‘是否建议短延迟直接发送’ 开启时有效",
-    "default": "如果需要立即发送主动消息，或在短时间内（例如 5 分钟以内）主动发送，请直接使用 `send_message_to_user` 工具发送，无需创建触发器，这样可以避免一次额外的模型调用。对于更长时间的延迟或需要等待合适时机，则可以使用 `create_trigger` 创建触发器。"
   },
   "daily_analysis_times": {
     "type": "string",

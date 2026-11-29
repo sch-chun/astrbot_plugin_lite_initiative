@@ -1,6 +1,9 @@
 from datetime import datetime
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 from ..src.time_utils import (
+    _get_datetime_from_timestamp,
     _get_now_tz,
     _parse_time_str,
     _is_in_sleep_hours,
@@ -31,14 +34,37 @@ def test_get_now_tz() -> None:
 def test_is_in_sleep_hours() -> None:
     now = datetime(2026, 1, 1, 2, 0, 0)
     assert _is_in_sleep_hours(now, "23:00-07:00") is True
+    now = datetime(2026, 1, 1, 6, 59, 0)
+    assert _is_in_sleep_hours(now, "23:00-07:00") is True
+    now = datetime(2026, 1, 1, 7, 0, 0)
+    assert _is_in_sleep_hours(now, "23:00-07:00") is False
     now = datetime(2026, 1, 1, 12, 0, 0)
     assert _is_in_sleep_hours(now, "23:00-07:00") is False
+    now = datetime(2026, 1, 1, 22, 0, 0)
+    assert _is_in_sleep_hours(now, "22:00-06:00") is True
     now = datetime(2026, 1, 1, 23, 30, 0)
     assert _is_in_sleep_hours(now, "22:00-06:00") is True
     now = datetime(2026, 1, 1, 5, 30, 0)
     assert _is_in_sleep_hours(now, "22:00-06:00") is True
+    now = datetime(2026, 1, 1, 6, 0, 0)
+    assert _is_in_sleep_hours(now, "22:00-06:00") is False
     now = datetime(2026, 1, 1, 10, 0, 0)
     assert _is_in_sleep_hours(now, "22:00-06:00") is False
+
+
+def test_is_in_sleep_hours_same_start_and_end() -> None:
+    now = datetime(2026, 1, 1, 12, 0, 0)
+    assert _is_in_sleep_hours(now, "08:00-08:00") is False
+
+
+def test_get_datetime_from_timestamp_uses_configured_timezone() -> None:
+    tz = ZoneInfo("Asia/Shanghai")
+    timestamp = datetime(2026, 1, 1, 2, 0, 0, tzinfo=tz).timestamp()
+
+    converted = _get_datetime_from_timestamp(timestamp, "Asia/Shanghai")
+
+    assert converted == datetime(2026, 1, 1, 2, 0, 0, tzinfo=tz)
+    assert converted.astimezone(ZoneInfo("UTC")).hour == 18
 
 
 def test_format_time_delta() -> None:
@@ -69,6 +95,18 @@ def test_parse_trigger_time_absolute() -> None:
     assert dt.year == 2026 and dt.month == 12 and dt.day == 31
 
 
+def test_parse_trigger_time_rolls_over_month_end() -> None:
+    tz = ZoneInfo("Asia/Shanghai")
+    now = datetime(2026, 1, 31, 23, 59, 59, tzinfo=tz)
+
+    ts = _parse_trigger_time("00:00:00", now, "Asia/Shanghai")
+
+    assert ts is not None
+    assert datetime.fromtimestamp(ts, tz) == datetime(2026, 2, 1, 0, 0, 0, tzinfo=tz)
+    assert _parse_trigger_time("24:00:00", now, "Asia/Shanghai") is None
+    assert _parse_trigger_time("After 24:00:00", now, "Asia/Shanghai") is None
+
+
 def test_parse_trigger_time_relative() -> None:
     now = datetime(2026, 1, 1, 12, 0, 0)
     ts = _parse_trigger_time("After 01:30:00", now, None)
@@ -91,3 +129,19 @@ def test_calc_sleep_end_unix() -> None:
     else:
         assert end_dt.day == now.day
     assert end_dt.hour == 7 and end_dt.minute == 0
+
+
+def test_calc_sleep_end_unix_rolls_over_month_end() -> None:
+    tz = ZoneInfo("Asia/Shanghai")
+    now = datetime(2026, 1, 31, 23, 30, 0, tzinfo=tz)
+
+    with patch(
+        "astrbot_plugin_lite_initiative.src.time_utils._get_now_tz",
+        return_value=now,
+    ):
+        end_ts = calc_sleep_end_unix("23:00-07:00", "Asia/Shanghai")
+
+    assert end_ts is not None
+    assert datetime.fromtimestamp(end_ts, tz) == datetime(
+        2026, 2, 1, 7, 0, 0, tzinfo=tz
+    )

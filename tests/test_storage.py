@@ -20,7 +20,6 @@ def test_save_load_triggers(storage: Storage) -> None:
         fire_at_unix=12345.0,
         session="sess",
         extra_prompt="test",
-        direct_send=True
     )
     triggers = {"id1": t}
     storage.save_triggers(triggers)
@@ -30,7 +29,27 @@ def test_save_load_triggers(storage: Storage) -> None:
     assert loaded["id1"].fire_at_unix == 12345.0
     assert loaded["id1"].session == "sess"
     assert loaded["id1"].extra_prompt == "test"
-    assert loaded["id1"].direct_send is True
+
+
+def test_load_triggers_ignores_legacy_direct_send(storage: Storage) -> None:
+    with open(storage.trigger_file, "w", encoding="utf-8") as f:
+        json.dump(
+            {
+                "legacy": {
+                    "trigger_id": "legacy",
+                    "session": "sess",
+                    "fire_at_unix": 12345.0,
+                    "extra_prompt": "test",
+                    "direct_send": True,
+                }
+            },
+            f,
+        )
+
+    loaded = storage.load_triggers()
+
+    assert loaded["legacy"].extra_prompt == "test"
+    assert not hasattr(loaded["legacy"], "direct_send")
 
 
 def test_save_load_states(storage: Storage) -> None:
