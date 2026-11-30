@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
@@ -124,10 +124,12 @@ def test_calc_sleep_end_unix() -> None:
     end_ts = calc_sleep_end_unix("23:00-07:00", tz)
     assert end_ts is not None
     end_dt = datetime.fromtimestamp(end_ts, tz=now.tzinfo)
+    # 用完整日期比较：day-of-month 在月末会回绕（如 11-30 -> 12-01），
+    # 直接比 day 会在每月最后一天假失败
     if now.hour >= 7:
-        assert end_dt.day == now.day + 1
+        assert end_dt.date() == (now.date() + timedelta(days=1))
     else:
-        assert end_dt.day == now.day
+        assert end_dt.date() == now.date()
     assert end_dt.hour == 7 and end_dt.minute == 0
 
 
