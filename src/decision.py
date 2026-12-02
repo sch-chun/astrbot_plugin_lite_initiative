@@ -299,21 +299,19 @@ async def run_trigger_agent(context, trigger: Trigger) -> tuple[str | None, bool
     try:
         umo = trigger.session or ""
         prompt = trigger.extra_prompt or "你决定主动和用户聊聊天吧，自然一点。"
+        cfg = context.get_config(umo=umo)
+        admin_ids = cfg.get("admin_id", [])
+        role = "admin" if trigger.sender_id in admin_ids else "member"
         agent_event = create_agent_event(
             context,
             umo,
             prompt,
+            role=role,
             extras={
                 "lite_initiative_proactive": True,
                 "trigger_id": trigger.trigger_id,
             },
         )
-
-        cfg = context.get_config(umo=umo)
-        trigger_owner = trigger.sender_id
-        admin_ids = cfg.get("admin_id", [])
-        if trigger_owner in admin_ids:
-            agent_event.role = "admin"
 
         config = build_agent_config(context, umo)
         if not config:
