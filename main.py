@@ -21,8 +21,7 @@ from .src.time_utils import (
 from .src.data_types import Trigger, SessionState
 from .src.config import ConfigReader
 from .src.storage import Storage
-from .src.compat import HAS_NATIVE_CONVERSATION_PERSISTENCE
-from .src.decision import run_ai_decision, run_trigger, save_proactive_history
+from .src.decision import run_ai_decision, run_trigger
 
 
 class LiteInitiativePlugin(Star):
@@ -407,8 +406,6 @@ class LiteInitiativePlugin(Star):
                 return
             response_text, sent = await run_trigger(self.context, self._config, trigger)
             if sent and response_text:
-                if not HAS_NATIVE_CONVERSATION_PERSISTENCE:
-                    await save_proactive_history(self.context, umo, response_text)
                 logger.info(f"[LiteInitiative] 触发器回复已发送: {trigger.trigger_id}")
         except Exception as e:
             logger.error(f"[LiteInitiative] 触发器执行失败({trigger.trigger_id}): {e}", exc_info=True)

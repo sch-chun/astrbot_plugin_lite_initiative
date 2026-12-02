@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.0.0] - 2026-12-02
+
+### Changed
+- 最低支持版本提升至 AstrBot 4.30.0、Python 3.12
+- 主动消息统一通过 AstrBot 4.30 的 `AgentWakeupEvent` 与主 Agent 构建接口执行
+
+### Removed
+- 移除 AstrBot 4.29 及更早版本的兼容分支（旧主 Agent 构建接口、`CronMessageEvent`、手动保存主动发言历史）
+- 移除 `save_proactive_history`：主动消息的历史由 AstrBot 4.30 Agent 运行时原生持久化
+
 ## [0.3.0] - 2026-11-29
 
 ### Added
