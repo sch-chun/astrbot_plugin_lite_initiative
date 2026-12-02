@@ -13,7 +13,7 @@ from astrbot.api.star import Context
 from astrbot.core.agent.tool import ToolSet
 from astrbot.core.provider.provider import Provider
 
-from .compat import MainAgentBuildConfig, build_main_agent, create_agent_event
+from .agent_runtime import MainAgentBuildConfig, build_main_agent, create_agent_event
 from .config import ConfigReader
 from .data_types import Trigger
 from .time_utils import _get_now_tz
@@ -299,21 +299,19 @@ async def run_trigger_agent(context, trigger: Trigger) -> tuple[str | None, bool
     try:
         umo = trigger.session or ""
         prompt = trigger.extra_prompt or "你决定主动和用户聊聊天吧，自然一点。"
+        cfg = context.get_config(umo=umo)
+        admin_ids = cfg.get("admin_id", [])
+        role = "admin" if trigger.sender_id in admin_ids else "member"
         agent_event = create_agent_event(
             context,
             umo,
             prompt,
+            role=role,
             extras={
                 "lite_initiative_proactive": True,
                 "trigger_id": trigger.trigger_id,
             },
         )
-
-        cfg = context.get_config(umo=umo)
-        trigger_owner = trigger.sender_id
-        admin_ids = cfg.get("admin_id", [])
-        if trigger_owner in admin_ids:
-            agent_event.role = "admin"
 
         config = build_agent_config(context, umo)
         if not config:
@@ -344,40 +342,3 @@ async def run_trigger_agent(context, trigger: Trigger) -> tuple[str | None, bool
     except Exception as e:
         logger.error(f"[LiteInitiative] Agent 执行失败: {e}", exc_info=True)
         return None, False
-
-
-async def save_proactive_history(context, umo: str, response_text: str) -> None:
-    """保存主动发言的历史记录"""
-    try:
-        conv_mgr = context.conversation_manager
-        if not conv_mgr:
-            return
-        curr_cid = await conv_mgr.get_curr_conversation_id(umo)
-        if not curr_cid:
-            return
-        conversation = await conv_mgr.get_conversation(umo, curr_cid)
-        if not conversation:
-            return
-
-        # conversation.history 是 JSON 字符串
-        history_str = conversation.history
-        if history_str:
-            history = json.loads(history_str)
-        else:
-            history = []
-
-        # 追加主动发言记录（使用纯 dict，与 DB 格式一致）
-        history.append(
-            {
-                "role": "user",
-                "content": [{"type": "text", "text": "[Lite Initiative 主动]"}],
-            }
-        )
-        history.append(
-            {"role": "assistant", "content": [{"type": "text", "text": response_text}]}
-        )
-
-        # 保存回数据库
-        await conv_mgr.update_conversation(umo, curr_cid, history=history)
-    except Exception as e:
-        logger.warning(f"[LiteInitiative] 保存历史失败: {e}")

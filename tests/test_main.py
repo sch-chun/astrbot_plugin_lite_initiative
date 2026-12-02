@@ -289,48 +289,6 @@ async def test_scheduler_tick(plugin: LiteInitiativePlugin) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("native_persistence", "should_save"),
-    [(False, True), (True, False)],
-)
-async def test_execute_trigger_uses_version_appropriate_history_persistence(
-    plugin: LiteInitiativePlugin,
-    native_persistence: bool,
-    should_save: bool,
-) -> None:
-    t = Trigger(trigger_id="t1", session="sess", extra_prompt="hello")
-    plugin._firing_ids = set()
-    with (
-        patch(
-            "astrbot_plugin_lite_initiative.main._get_now_tz",
-            return_value=datetime(
-                2026, 1, 1, 12, 0, 0, tzinfo=ZoneInfo("Asia/Shanghai")
-            ),
-        ),
-        patch(
-            "astrbot_plugin_lite_initiative.main.HAS_NATIVE_CONVERSATION_PERSISTENCE",
-            native_persistence,
-        ),
-        patch(
-            "astrbot_plugin_lite_initiative.main.run_trigger",
-            return_value=("hello", True),
-        ) as mock_run,
-        patch(
-            "astrbot_plugin_lite_initiative.main.save_proactive_history",
-            new=AsyncMock(),
-        ) as mock_save,
-    ):
-        await plugin._execute_trigger(t)
-
-    mock_run.assert_called_once()
-    if should_save:
-        mock_save.assert_awaited_once_with(plugin.context, "sess", "hello")
-    else:
-        mock_save.assert_not_awaited()
-    assert "t1" not in plugin._triggers
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
     ("now_value", "fire_value", "should_run"),
     [
         ("2026-01-01 08:00:00", "2026-01-01 02:00:00", False),
@@ -363,10 +321,6 @@ async def test_execute_trigger_respects_sleep_hours(
             "astrbot_plugin_lite_initiative.main.run_trigger",
             return_value=("hello", True),
         ) as mock_run,
-        patch(
-            "astrbot_plugin_lite_initiative.main.save_proactive_history",
-            new=AsyncMock(),
-        ),
     ):
         await plugin._execute_trigger(trigger)
 

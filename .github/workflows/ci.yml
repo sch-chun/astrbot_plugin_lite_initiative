@@ -6,8 +6,8 @@ on:
   pull_request:
 
 jobs:
-  pytest-4-29:
-    name: pytest (AstrBot 4.29)
+  pytest:
+    name: pytest (AstrBot 4.30)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -19,30 +19,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           pip install pytest pytest-asyncio
-          pip install "astrbot==4.29.4"
-      - name: Prepare AstrBot root
-        run: mkdir -p "${{ runner.temp }}/astrbot-root"
-      - name: Run pytest
-        env:
-          PYTHONPATH: ${{ github.workspace }}/..
-          ASTRBOT_ROOT: ${{ runner.temp }}/astrbot-root
-        run: pytest -q
-
-  pytest-4-30:
-    name: pytest (AstrBot master / 4.30)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Install dependencies
-        # 4.30 尚未发 PyPI，直接从上游 master 装，验证 4.30 兼容分支
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install pytest pytest-asyncio
-          pip install "git+https://github.com/AstrBotDevs/AstrBot.git"
+          pip install "astrbot==4.30.0"
       - name: Prepare AstrBot root
         run: mkdir -p "${{ runner.temp }}/astrbot-root"
       - name: Run pytest

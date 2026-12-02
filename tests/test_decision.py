@@ -11,7 +11,6 @@ from ..src.decision import (
     run_ai_decision,
     run_trigger,
     run_trigger_agent,
-    save_proactive_history,
 )
 from ..src.data_types import Trigger
 from ..src.config import ConfigReader
@@ -334,6 +333,52 @@ async def test_run_trigger_agent(mock_context: MagicMock) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("sender_id", "expected_role"),
+    [("admin-user", "admin"), ("normal-user", "member")],
+)
+async def test_run_trigger_agent_resolves_role_before_event_creation(
+    mock_context: MagicMock, sender_id: str, expected_role: str
+) -> None:
+    mock_context.get_config.return_value["admin_id"] = ["admin-user"]
+
+    async def mock_step_until_done(timeout: int) -> AsyncGenerator:
+        yield
+
+    runner = MagicMock()
+    runner.step_until_done = mock_step_until_done
+    runner.get_final_llm_resp = MagicMock(
+        return_value=MagicMock(completion_text="agent reply")
+    )
+    trigger = Trigger(
+        trigger_id="t-role",
+        session=TEST_SESSION,
+        extra_prompt="hello",
+        sender_id=sender_id,
+    )
+    with (
+        patch(
+            "astrbot_plugin_lite_initiative.src.decision.create_agent_event",
+            return_value=MagicMock(),
+        ) as mock_event,
+        patch(
+            "astrbot_plugin_lite_initiative.src.decision.build_main_agent",
+            return_value=_mock_agent_result(runner),
+        ),
+    ):
+        text, sent = await run_trigger_agent(mock_context, trigger)
+
+    assert text == "agent reply"
+    assert sent is True
+    kwargs = mock_event.call_args.kwargs
+    assert kwargs["role"] == expected_role
+    assert kwargs["extras"] == {
+        "lite_initiative_proactive": True,
+        "trigger_id": "t-role",
+    }
+
+
+@pytest.mark.asyncio
 async def test_run_trigger_always_uses_agent(mock_context: MagicMock) -> None:
     trigger = Trigger.from_dict(
         {
@@ -353,36 +398,6 @@ async def test_run_trigger_always_uses_agent(mock_context: MagicMock) -> None:
     assert sent is True
     mock_agent.assert_awaited_once_with(mock_context, trigger)
     assert not hasattr(trigger, "direct_send")
-
-
-@pytest.mark.asyncio
-async def test_save_proactive_history(mock_context: MagicMock) -> None:
-    """
-    测试保存主动历史记录的功能
-    验证在调用 save_proactive_history 函数后，对话历史是否正确更新
-    """
-    # 创建一个模拟的对话对象，并设置初始历史记录为空列表
-    conv = MagicMock()
-    conv.history = '[]'
-
-    # 设置模拟的上下文对象，使其返回特定的会话 ID 和对话对象
-    mock_context.conversation_manager.get_curr_conversation_id = AsyncMock(return_value="cid")
-    mock_context.conversation_manager.get_conversation = AsyncMock(return_value=conv)
-
-    # 调用要测试的函数，传入模拟上下文、测试会话和响应内容
-    await save_proactive_history(mock_context, TEST_SESSION, "response")
-
-    # 验证 update_conversation 被调用，且 history 更新
-    mock_context.conversation_manager.update_conversation.assert_called_once()
-    args = mock_context.conversation_manager.update_conversation.call_args[0]
-    assert args[0] == TEST_SESSION
-    assert args[1] == "cid"
-    history_arg = args[2] if len(args) > 2 else mock_context.conversation_manager.update_conversation.call_args[1]['history']
-    assert isinstance(history_arg, list)
-    assert len(history_arg) == 2
-    assert history_arg[0]["role"] == "user"
-    assert history_arg[1]["role"] == "assistant"
-    assert history_arg[1]["content"][0]["text"] == "response"
 
 
 @pytest.mark.asyncio
